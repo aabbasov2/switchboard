@@ -25,6 +25,9 @@ The two packages have separate version numbers. The format follows
 
 ### Agent
 
+- Concurrent edit hooks in a checkout take turns staging and committing, so overlapping edits no
+  longer lose micro-commits to each other. Stale locks are recovered after two minutes, even
+  if another process has reused the owner's process id.
 - `init` and `join` save a copy of an agent's config file that is not valid JSON, for example because it
   has a comment, before they write it again. The copy is `<file>.switchboard-backup`, and git ignores
   it. Only `.claude/settings.json` was saved before; the others were overwritten without a message.
