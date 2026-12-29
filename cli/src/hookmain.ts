@@ -131,6 +131,10 @@ type HookStdin = {
   transcript_path?: string
   /** Stop only: true when this stop was already blocked once by a Stop hook. */
   stop_hook_active?: boolean
+  /** PostToolUseFailure only: error message (first line `Exit code N` for failed Bash commands). */
+  error?: string
+  /** PostToolUseFailure only: true when the tool call was interrupted by the user. */
+  is_interrupt?: boolean
 }
 
 /** Modes fed JSON on stdin by the harness; the others must not wait on stdin. */
@@ -140,6 +144,7 @@ const STDIN_MODES = new Set([
   'user-prompt-submit',
   'session-start',
   'post-tool-use',
+  'post-tool-use-failure',
   'stop',
   'session-end',
   'cursor-session-start',
@@ -489,14 +494,18 @@ function renderSessionStartContext(agent: CliAgent, context: string): unknown {
 }
 
 /** Context injection after a tool, per dialect (null = no channel: stay silent). */
-function renderPostToolContext(agent: CliAgent, context: string): unknown | null {
+function renderPostToolContext(
+  agent: CliAgent,
+  context: string,
+  hookEventName: 'PostToolUse' | 'PostToolUseFailure' = 'PostToolUse',
+): unknown | null {
   if (agent === 'cursor') {
     // Only the postToolUse event can carry context back into a Cursor agent;
     // afterFileEdit has no output channel, and cursor-edit passes emit=false.
     return { additional_context: context }
   }
   // Claude Code, Codex (same contract) and Gemini (AfterTool) all inject this shape.
-  return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context } }
+  return { hookSpecificOutput: { hookEventName, additionalContext: context } }
 }
 
 /** A delivered prompt at the turn boundary, per dialect (null = undeliverable). */
@@ -1074,11 +1083,19 @@ export function microCommitSweep(root: string, sessionId: string): ReturnType<ty
   })
 }
 
+function failureExitCode(error: unknown): number | undefined {
+  if (typeof error !== 'string') return undefined
+  const firstLine = error.split(/\r?\n/, 1)[0] ?? ''
+  const match = /^Exit code (\d+)\b/.exec(firstLine)
+  return match ? Number(match[1]) : undefined
+}
+
 async function modePostToolUse(
   input: HookStdin,
   agent: CliAgent = 'claude-code',
-  opts: { emit?: boolean; edit?: CanonicalEdit | null } = {},
+  opts: { emit?: boolean; edit?: CanonicalEdit | null; failed?: boolean } = {},
 ): Promise<void> {
+  if (opts.failed && input.is_interrupt === true) process.exit(0)
   const root = resolveRoot(input)
   const config = readConfig(root)
   const sessionId = input.session_id
@@ -1103,7 +1120,12 @@ async function modePostToolUse(
 
   const command =
     toolName === 'Bash' && typeof input.tool_input?.command === 'string' ? input.tool_input.command : undefined
-  const exitCode = toolName === 'Bash' ? bashExitCode(input.tool_response) : undefined
+  const exitCode =
+    toolName === 'Bash'
+      ? opts.failed
+        ? (bashExitCode(input.tool_response) ?? failureExitCode(input.error))
+        : (bashExitCode(input.tool_response) ?? (agent === 'claude-code' ? 0 : undefined))
+      : undefined
 
   const now = Date.now()
   const body: PostToolUseBody = {
@@ -1139,7 +1161,7 @@ async function modePostToolUse(
       ? ''
       : [res?.context, takeNotice(root, sessionId, agent === 'cursor')].filter(Boolean).join('\n\n')
   if (context !== '') {
-    const rendered = renderPostToolContext(agent, context)
+    const rendered = renderPostToolContext(agent, context, opts.failed ? 'PostToolUseFailure' : 'PostToolUse')
     if (rendered !== null) {
       emitAndExit(rendered)
       return
@@ -1692,6 +1714,8 @@ async function main(): Promise<void> {
       return modeSessionStart(input, agent)
     case 'post-tool-use':
       return modePostToolUse(input, agent, { edit })
+    case 'post-tool-use-failure':
+      return modePostToolUse(input, agent, { edit, failed: true })
     case 'stop':
       return modeStop(input, agent)
     case 'session-end':

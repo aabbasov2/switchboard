@@ -2231,6 +2231,7 @@ var STDIN_MODES = /* @__PURE__ */ new Set([
   "user-prompt-submit",
   "session-start",
   "post-tool-use",
+  "post-tool-use-failure",
   "stop",
   "session-end",
   "cursor-session-start",
@@ -2435,11 +2436,11 @@ function renderSessionStartContext(agent, context) {
   if (agent === "cursor") return { additional_context: context };
   return { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } };
 }
-function renderPostToolContext(agent, context) {
+function renderPostToolContext(agent, context, hookEventName = "PostToolUse") {
   if (agent === "cursor") {
     return { additional_context: context };
   }
-  return { hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: context } };
+  return { hookSpecificOutput: { hookEventName, additionalContext: context } };
 }
 function renderStopDelivery(agent, reason) {
   switch (agent) {
@@ -2788,7 +2789,14 @@ function microCommitSweep(root, sessionId) {
     };
   });
 }
+function failureExitCode(error) {
+  if (typeof error !== "string") return void 0;
+  const firstLine = error.split(/\r?\n/, 1)[0] ?? "";
+  const match = /^Exit code (\d+)\b/.exec(firstLine);
+  return match ? Number(match[1]) : void 0;
+}
 async function modePostToolUse(input, agent = "claude-code", opts = {}) {
+  if (opts.failed && input.is_interrupt === true) process.exit(0);
   const root = resolveRoot(input);
   const config = readConfig(root);
   const sessionId = input.session_id;
@@ -2806,7 +2814,7 @@ async function modePostToolUse(input, agent = "claude-code", opts = {}) {
     commitInfo = microCommit(root, sessionId, toolName, paths);
   }
   const command = toolName === "Bash" && typeof input.tool_input?.command === "string" ? input.tool_input.command : void 0;
-  const exitCode = toolName === "Bash" ? bashExitCode(input.tool_response) : void 0;
+  const exitCode = toolName === "Bash" ? opts.failed ? bashExitCode(input.tool_response) ?? failureExitCode(input.error) : bashExitCode(input.tool_response) ?? (agent === "claude-code" ? 0 : void 0) : void 0;
   const now = Date.now();
   const body = {
     ...hookCommon(sessionId, local, now),
@@ -2830,7 +2838,7 @@ async function modePostToolUse(input, agent = "claude-code", opts = {}) {
   if (transcriptsEnabled(config.transcripts)) spawnDetachedHook(root, ["transcript-pump"]);
   const context = opts.emit === false ? "" : [res?.context, takeNotice(root, sessionId, agent === "cursor")].filter(Boolean).join("\n\n");
   if (context !== "") {
-    const rendered = renderPostToolContext(agent, context);
+    const rendered = renderPostToolContext(agent, context, opts.failed ? "PostToolUseFailure" : "PostToolUse");
     if (rendered !== null) {
       emitAndExit(rendered);
       return;
@@ -3165,6 +3173,8 @@ async function main() {
       return modeSessionStart(input, agent);
     case "post-tool-use":
       return modePostToolUse(input, agent, { edit });
+    case "post-tool-use-failure":
+      return modePostToolUse(input, agent, { edit, failed: true });
     case "stop":
       return modeStop(input, agent);
     case "session-end":

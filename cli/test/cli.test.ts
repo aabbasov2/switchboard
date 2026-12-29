@@ -302,6 +302,9 @@ describe('settings.json generation', () => {
     assert.deepEqual(switchboardHookConfig(), {
       PreToolUse: [{ matcher, hooks: [{ type: 'command', command: cmd('pre-tool-use'), timeout: 5 }] }],
       PostToolUse: [{ matcher, hooks: [{ type: 'command', command: cmd('post-tool-use'), timeout: 8 }] }],
+      PostToolUseFailure: [
+        { matcher: 'Bash', hooks: [{ type: 'command', command: cmd('post-tool-use-failure'), timeout: 8 }] },
+      ],
       UserPromptSubmit: [{ hooks: [{ type: 'command', command: cmd('user-prompt-submit'), timeout: 5 }] }],
       SessionStart: [{ hooks: [{ type: 'command', command: cmd('session-start'), timeout: 10 }] }],
       Stop: [{ hooks: [{ type: 'command', command: cmd('stop'), timeout: 8 }] }],
@@ -1198,6 +1201,62 @@ describe('init + hook bundle against a real repo and mock hub', () => {
     assert.equal(report.body.exitCode, 2)
     assert.equal(report.body.commit, undefined)
     assert.deepEqual(report.body.paths, [])
+  })
+
+  test('post-tool-use-failure reports parsed Exit code N, omits missing exit code, ignores interrupts, and success sends 0', async () => {
+    const countBefore = hub.requests.filter((q) => q.path === '/v1/hooks/post-tool-use').length
+
+    // Failed Bash command with "Exit code N" on the first line
+    const rFail = await runHook(repo, 'post-tool-use-failure', {
+      session_id: SID,
+      cwd: repo,
+      tool_name: 'Bash',
+      tool_input: { command: 'npm test' },
+      error: 'Exit code 2\nTests failed',
+    })
+    assert.equal(rFail.status, 0, rFail.stderr)
+    let reports = hub.requests.filter((q) => q.path === '/v1/hooks/post-tool-use')
+    assert.equal(reports.length, countBefore + 1)
+    assert.equal(reports.at(-1)!.body.exitCode, 2)
+
+    // Failed Bash command without "Exit code N" sends no exitCode
+    const rNoCode = await runHook(repo, 'post-tool-use-failure', {
+      session_id: SID,
+      cwd: repo,
+      tool_name: 'Bash',
+      tool_input: { command: 'npm test' },
+      error: 'Command timed out',
+    })
+    assert.equal(rNoCode.status, 0, rNoCode.stderr)
+    reports = hub.requests.filter((q) => q.path === '/v1/hooks/post-tool-use')
+    assert.equal(reports.length, countBefore + 2)
+    assert.equal(reports.at(-1)!.body.exitCode, undefined)
+
+    // Interrupt is ignored and sends nothing to the hub
+    const rInterrupt = await runHook(repo, 'post-tool-use-failure', {
+      session_id: SID,
+      cwd: repo,
+      tool_name: 'Bash',
+      tool_input: { command: 'sleep 60' },
+      error: 'Exit code 130\nInterrupted',
+      is_interrupt: true,
+    })
+    assert.equal(rInterrupt.status, 0, rInterrupt.stderr)
+    reports = hub.requests.filter((q) => q.path === '/v1/hooks/post-tool-use')
+    assert.equal(reports.length, countBefore + 2)
+
+    // Successful Claude Code Bash call without explicit exit_code sends 0
+    const rSuccess = await runHook(repo, 'post-tool-use', {
+      session_id: SID,
+      cwd: repo,
+      tool_name: 'Bash',
+      tool_input: { command: 'echo ok' },
+      tool_response: { stdout: 'ok', stderr: '' },
+    })
+    assert.equal(rSuccess.status, 0, rSuccess.stderr)
+    reports = hub.requests.filter((q) => q.path === '/v1/hooks/post-tool-use')
+    assert.equal(reports.length, countBefore + 3)
+    assert.equal(reports.at(-1)!.body.exitCode, 0)
   })
 
   test('post-tool-use on Bash sweeps working-tree changes into an attributed micro-commit', async () => {
