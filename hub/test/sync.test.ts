@@ -16,7 +16,7 @@ import { gateCommands, loadConfig, selfInvocation, shellArg } from '../src/confi
 import { Wal, replayWal } from '../src/wal.ts'
 import type { Session } from '../src/types.ts'
 import { createTask, claimTask } from '../src/tasks.ts'
-import { conflictFilesOf, DEFAULT_GIT_NETWORK_TIMEOUT_MS, DEFAULT_GIT_TIMEOUT_MS, HubRepo } from '../src/sync/git.ts'
+import { DEFAULT_GIT_NETWORK_TIMEOUT_MS, DEFAULT_GIT_TIMEOUT_MS, HubRepo } from '../src/sync/git.ts'
 import { withoutHubSecrets, runGate } from '../src/sync/buildgate.ts'
 import { performSync, type SyncDeps } from '../src/sync/engine.ts'
 import { createReaper, MAX_REAP_ATTEMPTS, NUDGE_GRACE_MS, type Reaper } from '../src/sync/reap.ts'
@@ -291,19 +291,127 @@ test('an untracked file in the hub clone cannot block a merge that tracks it', a
   fs.rmSync(fx.root, { recursive: true, force: true })
 })
 
-test("conflictFilesOf reads the file names out of git's own conflict lines", () => {
-  // Phrasings captured from a real `git merge --squash` run, not paraphrased.
-  const files = conflictFilesOf({
-    stdout: [
-      'Auto-merging a.ts',
-      'CONFLICT (content): Merge conflict in a.ts',
-      'CONFLICT (modify/delete): b.ts deleted in side and modified in HEAD.  Version HEAD of b.ts left in tree.',
-      'Squash commit -- not updating HEAD',
-      'Automatic merge failed; fix conflicts and then commit the result.',
-    ].join('\n'),
-    stderr: '',
-  })
-  assert.deepEqual(files, ['a.ts', 'b.ts'])
+test('real merges report conflict with full file names for rename/rename, file/directory, and modify/delete', async () => {
+  const setupConflict = (
+    name: string,
+    seedSetup: (seed: string) => void,
+    liveChange: (seed: string) => void,
+    sessionChange: (seed: string) => void,
+  ) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), `swb-conflict-${name}-`))
+    const origin = path.join(root, 'origin.git')
+    fs.mkdirSync(origin)
+    git(origin, 'init', '--bare', '--initial-branch=main')
+
+    const seed = path.join(root, 'seed')
+    fs.mkdirSync(seed)
+    git(seed, 'init', '--initial-branch=main')
+    git(seed, 'config', 'user.name', 'Test')
+    git(seed, 'config', 'user.email', 'test@example.invalid')
+    git(seed, 'config', 'commit.gpgsign', 'false')
+    seedSetup(seed)
+    git(seed, 'add', '.')
+    git(seed, 'commit', '-m', 'seed')
+    git(seed, 'remote', 'add', 'origin', origin)
+    git(seed, 'push', '-u', 'origin', 'main')
+
+    const sessionBranch = 'switchboard/sessA000'
+    git(seed, 'checkout', '-b', 'switchboard/live', 'main')
+    liveChange(seed)
+    git(seed, 'add', '-A')
+    git(seed, 'commit', '-m', 'live change')
+    git(seed, 'push', '-u', 'origin', 'switchboard/live')
+
+    git(seed, 'checkout', '-b', sessionBranch, 'main')
+    sessionChange(seed)
+    git(seed, 'add', '-A')
+    git(seed, 'commit', '-m', 'session change')
+    git(seed, 'push', '-u', 'origin', sessionBranch)
+    const branchTip = git(seed, 'rev-parse', 'HEAD')
+
+    const repo = new HubRepo({
+      remote: origin,
+      dataDir: path.join(root, 'hub'),
+      baseBranch: 'main',
+      liveBranch: 'switchboard/live',
+    })
+    return { root, origin, seed, repo, sessionBranch, mainSha: git(seed, 'rev-parse', 'switchboard/live'), branchTip }
+  }
+
+  // 1. rename/rename: git reports old name and both new names.
+  {
+    const fx = setupConflict(
+      'rename',
+      (s) => fs.writeFileSync(path.join(s, 'big.txt'), 'line 1\nline 2\n'),
+      (s) => git(s, 'mv', 'big.txt', 'one.txt'),
+      (s) => git(s, 'mv', 'big.txt', 'two.txt'),
+    )
+    await fx.repo.ensureClone()
+    const store = makeStore()
+    seedBoard(store, fx)
+    const deps = makeDeps(store, fx.repo, 'exit 0', [])
+    const out = await performSync(deps, { sessionId: 'sessA', taskId: 'T-01', trigger: 'task_done' })
+    assert.equal(out.result, 'conflict')
+    assert.deepEqual([...(out.files ?? [])].sort(), ['big.txt', 'one.txt', 'two.txt'])
+
+    // Ended session with this conflict is reported once by the reaper and never retried.
+    const goneAt = T0 + GONE_AFTER_MS + 1
+    vanish(store, 'sessA', goneAt)
+    const { reaper, calls } = makeReaper(store, deps)
+    reaper.sweep(goneAt + REAP_AFTER_MS)
+    await new Promise((r) => setTimeout(r, 250))
+    const firstCalls = calls.length
+    assert.equal(firstCalls, 1)
+    reaper.sweep(goneAt + REAP_AFTER_MS + 60_000 * 60)
+    await new Promise((r) => setTimeout(r, 250))
+    assert.equal(calls.length, firstCalls, 'conflict is terminal and must not be retried')
+    try {
+      fs.rmSync(fx.root, { recursive: true, force: true })
+    } catch {}
+  }
+
+  // 2. file/directory: synthetic thing~HEAD / thing~origin/<branch> normalizes to `thing`.
+  {
+    const fx = setupConflict(
+      'fdir',
+      (s) => fs.writeFileSync(path.join(s, 'README.md'), 'seed\n'),
+      (s) => {
+        fs.mkdirSync(path.join(s, 'thing'), { recursive: true })
+        fs.writeFileSync(path.join(s, 'thing', 'inside.txt'), 'dir\n')
+      },
+      (s) => fs.writeFileSync(path.join(s, 'thing'), 'file\n'),
+    )
+    await fx.repo.ensureClone()
+    const store = makeStore()
+    seedBoard(store, fx)
+    const deps = makeDeps(store, fx.repo, 'exit 0', [])
+    const out = await performSync(deps, { sessionId: 'sessA', taskId: 'T-01', trigger: 'task_done' })
+    assert.equal(out.result, 'conflict')
+    assert.deepEqual(out.files, ['thing'])
+    try {
+      fs.rmSync(fx.root, { recursive: true, force: true })
+    } catch {}
+  }
+
+  // 3. modify/delete: returns conflict with the file name.
+  {
+    const fx = setupConflict(
+      'moddel',
+      (s) => fs.writeFileSync(path.join(s, 'mod.txt'), 'base\n'),
+      (s) => fs.rmSync(path.join(s, 'mod.txt')),
+      (s) => fs.writeFileSync(path.join(s, 'mod.txt'), 'edited\n'),
+    )
+    await fx.repo.ensureClone()
+    const store = makeStore()
+    seedBoard(store, fx)
+    const deps = makeDeps(store, fx.repo, 'exit 0', [])
+    const out = await performSync(deps, { sessionId: 'sessA', taskId: 'T-01', trigger: 'task_done' })
+    assert.equal(out.result, 'conflict')
+    assert.deepEqual(out.files, ['mod.txt'])
+    try {
+      fs.rmSync(fx.root, { recursive: true, force: true })
+    } catch {}
+  }
 })
 
 test('red path: failing gate holds the merge, task stays in progress, lease retained', async () => {
