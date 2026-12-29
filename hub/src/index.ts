@@ -66,9 +66,10 @@ import { runStaleCheck } from './slowpath/stale.ts'
 import { ask, askJson } from './model/ask.ts'
 import { commandHelp, usage } from './usage.ts'
 import { modelBanner, providerLabel, verifyProvider } from './model/provider.ts'
+import { boardSnapshot } from './mcp-board.ts'
 import { createMcp } from './mcp.ts'
 import { createSessionIdentity } from './identity.ts'
-import { createBoardRoutes, sanitizeRepo } from './http/board.ts'
+import { createBoardRoutes } from './http/board.ts'
 import { demoCommand } from './demo.ts'
 import { createCloneGate } from './http/clone-gate.ts'
 import { createCloneRegistry, createEnrolLimiter, handleEnrol, JOIN_KEY_FILE } from './clones.ts'
@@ -390,34 +391,7 @@ async function start(): Promise<void> {
     contractOptions: { autoAgreeAdditive: config.autoAgreeAdditive },
     onLeaseActivity: ({ lease, now: at }) =>
       onDefinerLeaseGranted(store, { lease, now: at, newId, options: { autoAgreeAdditive: config.autoAgreeAdditive } }),
-    boardSnapshot: () => ({
-      rev: store.state.rev,
-      // Same redaction as the SSE stream: `repo.remote` is a push credential in the
-      // documented deployment (§6), and this snapshot is JSON-stringified whole into
-      // every agent's context — and from there into model-provider transcripts.
-      repo: sanitizeRepo(store.state.repo),
-      buildStatus: store.state.buildStatus,
-      tasks: Object.values(store.state.tasks),
-      sessions: Object.values(store.state.sessions).map((s) => ({
-        humanName: s.humanName,
-        machine: s.machine,
-        status: s.status,
-        intent: s.lastPrompt,
-        currentTaskId: s.currentTaskId,
-        behindLive: s.sync.behindLive,
-      })),
-      heldScopes: Object.values(store.state.leases)
-        .filter((l) => l.status === 'held')
-        .map((l) => ({ paths: l.paths, sessionId: l.sessionId, expiresAt: l.expiresAt })),
-      contracts: Object.values(store.state.contracts).map((c) => ({
-        name: c.name,
-        kind: c.kind,
-        lifecycle: c.lifecycle,
-        version: c.version,
-      })),
-      // The spec's sub-50ms fast-path claim, measured: hub-side decision milliseconds.
-      fastPath: hooks.latency(),
-    }),
+    boardSnapshot: () => boardSnapshot(store.state, hooks.latency()),
   })
 
   const board = createBoardRoutes({

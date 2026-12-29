@@ -418,7 +418,7 @@ export type HubState = {
    *
    * It holds RAW tokens, so it is kept out of everything that leaves the hub: the board
    * snapshot omits it by name (http/board.ts `BoardSnapshot`), `hub_get_board`'s snapshot
-   * is an allow-list that never mentions it (index.ts), and /healthz reports counters.
+   * is an allow-list that never mentions it (mcp-board.ts), and /healthz reports counters.
    * Reads are the two legacy paths alone — upgrade.ts's exchange and mcp.ts's `?t=`
    * fallback for a checkout that has not been through it.
    *

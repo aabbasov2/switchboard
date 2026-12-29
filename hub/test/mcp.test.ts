@@ -13,6 +13,7 @@ import type { AddressInfo } from 'node:net'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { emptyState, Store } from '../src/state.ts'
+import { boardSnapshot } from '../src/mcp-board.ts'
 import { createSessionIdentity } from '../src/identity.ts'
 import { registerSession } from '../src/sessions.ts'
 import { createTask } from '../src/tasks.ts'
@@ -110,13 +111,7 @@ let nextRevertOutcome: { result: string; reason?: string } | null = null
 // The fake honors the real engine contract: typed results, and on green the ENGINE
 // releases the lease and drains deferred edits (sync/engine.ts does this in prod).
 let nextSyncOutcome: 'green' | 'red' | 'conflict' = 'green'
-const fakeBoard = {
-  openTasks: [{ id: 'T-02', title: 'Cart UI' }],
-  sessions: [{ human: 'Ansh', machine: 'mba', intent: 'cart api', status: 'active' }],
-  heldScopes: [],
-  syncState: { liveTip: 'abc1234' },
-  buildStatus: 'unknown',
-}
+const snapshot = () => boardSnapshot(store.state, store.state.hubHealth.fastPath)
 
 // Mirrors index.ts: one HMAC secret, each session's key derived from its own binding
 // (registration epoch + the fingerprint of its clone's machine token), read out of live
@@ -164,7 +159,7 @@ const deps: McpDeps = {
   },
   resyncSummary: async (sessionId) =>
     `Since the last sync for session ${sessionId.slice(0, 8)}: 3 files changed, 1 contract agreed, T-09 done.`,
-  boardSnapshot: () => fakeBoard,
+  boardSnapshot: snapshot,
 }
 
 const SESS_A = 'aaaaaaaa-1111-2222-3333-444444444444'
@@ -290,7 +285,10 @@ test('tools/list returns exactly the 12 hub_* tools', async () => {
 
 test('hub_get_board returns the board snapshot as structured content', async () => {
   const result = await client.callTool({ name: 'hub_get_board', arguments: {} })
-  assert.deepEqual(result.structuredContent, fakeBoard)
+  assert.deepEqual(result.structuredContent, snapshot())
+  const board = result.structuredContent as ReturnType<typeof snapshot>
+  assert.ok(board.sessions.some((s) => s.id === SESS_A))
+  assert.deepEqual(JSON.parse(String((result.content as { text: string }[])[0]?.text)), board)
 })
 
 test('hub_get_notices returns pending notices in full and marks them delivered', async () => {
@@ -796,7 +794,7 @@ test('an Authorization bearer binds identity like ?t=, outranks the query, and i
     // Bound outright: no sessionId argument, no sessionKey, the call proceeds.
     const board = await viaHeader.callTool({ name: 'hub_get_board', arguments: {} })
     assert.equal(board.isError, undefined)
-    assert.deepEqual(board.structuredContent, fakeBoard)
+    assert.deepEqual(board.structuredContent, snapshot())
 
     // The binding wins over the argument pair: a bound caller naming a PEER's
     // session still acts as itself — the impersonation shape four earlier vulns
@@ -878,7 +876,7 @@ test('a token-less call resolves identity from the sessionId + sessionKey pair, 
       arguments: { sessionId: SESS_A, sessionKey: keyOf(SESS_A) },
     })
     assert.equal(board.isError, undefined)
-    assert.deepEqual(board.structuredContent, fakeBoard)
+    assert.deepEqual(board.structuredContent, snapshot())
 
     // An unregistered id refuses without inventing a session.
     const unknown = await tokenless.callTool({
