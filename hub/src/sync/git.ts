@@ -46,6 +46,7 @@ export const DEFAULT_GIT_MERGE_TIMEOUT_MS = 60_000
  * instead of hanging the whole demo.
  */
 const NON_INTERACTIVE_GIT_ENV = {
+  LC_ALL: 'C',
   GIT_TERMINAL_PROMPT: '0',
   GIT_ASKPASS: '',
   GCM_INTERACTIVE: 'never',
@@ -93,26 +94,13 @@ export type CommitResult =
 
 type ExecResult = { ok: boolean; stdout: string; stderr: string }
 
-/**
- * The files a failed merge reported as conflicted, from git's own
- * "CONFLICT (…): Merge conflict in <path>" lines (the rename/delete variants put the
- * path after " in " too). Empty for any failure that is not a content conflict, which is
- * what lets a caller tell "these two branches disagree about these files" — a fact worth
- * stating to an agent — from plumbing failures that are not.
- */
-export function conflictFilesOf(r: { stdout: string; stderr: string }): string[] {
-  const out: string[] = []
-  for (const line of lines(r.stdout + '\n' + r.stderr)) {
-    if (!line.startsWith('CONFLICT (')) continue
-    // Two phrasings cover git's conflict families: "Merge conflict in <path>" for
-    // content/add-add, and "<path> deleted|modified|renamed[ to <new>]|added in <ref>…" for the
-    // modify/delete and rename shapes (including rename/rename), where the path leads.
-    const m =
-      /Merge conflict in (.+)$/.exec(line) ??
-      /^CONFLICT \([^)]+\): (.+?) (?:deleted|modified|renamed(?: to .+?)?|added) in /.exec(line)
-    if (m?.[1] && !out.includes(m[1])) out.push(m[1])
+function normalizeConflictPath(file: string, suffixes: string[]): string {
+  for (const suffix of suffixes) {
+    if (suffix && file.endsWith(suffix) && file.length > suffix.length) {
+      return file.slice(0, -suffix.length)
+    }
   }
-  return out
+  return file
 }
 
 function reasonOf(r: ExecResult): string {
@@ -323,7 +311,7 @@ export class HubRepo {
       this.mergeTimeoutMs,
     )
     if (!merge.ok) {
-      const conflictFiles = conflictFilesOf(merge)
+      const conflictFiles = await this.unmergedConflictFiles(args.sessionBranch)
       const failed = await this.fail(reasonOf(merge))
       return conflictFiles.length > 0 ? { ...failed, conflictFiles } : failed
     }
@@ -335,6 +323,34 @@ export class HubRepo {
     const commit = await this.exec(['commit', '-m', args.message])
     if (!commit.ok) return this.fail(reasonOf(commit))
     return this.headCommit()
+  }
+
+  /**
+   * Unmerged paths from git's index right after a failed merge (before resetToRemote).
+   * File/directory clashes list synthetic names like `thing~HEAD` or
+   * `thing~origin/<branch>`; strip those known side suffixes so callers see `thing`.
+   */
+  private async unmergedConflictFiles(sessionBranch: string): Promise<string[]> {
+    const r = await this.exec(['diff', '--name-only', '--diff-filter=U', '-z'])
+    if (!r.ok || !r.stdout) return []
+    const suffixes = [
+      '~HEAD',
+      `~${this.liveBranch}`,
+      `~${this.liveBranch.replaceAll('/', '_')}`,
+      `~origin/${sessionBranch}`,
+      `~origin_${sessionBranch.replaceAll('/', '_')}`,
+    ]
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of r.stdout.split('\0')) {
+      if (!raw) continue
+      const normalized = normalizeConflictPath(raw, suffixes)
+      if (!seen.has(normalized)) {
+        seen.add(normalized)
+        out.push(normalized)
+      }
+    }
+    return out
   }
 
   /** Revert the given live commits as one commit (locally; caller gates then pushes or resets). */
