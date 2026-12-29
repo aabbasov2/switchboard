@@ -51,6 +51,7 @@ import { HUB_TIMEOUT_MS, hubPostRaw } from './hub.ts'
 import type { HubHttpReply } from './hub.ts'
 import { decidePreL1, stagedLeaseViolations } from './l1.ts'
 import { commitIndex, recordUntracked, setNote, stageEdit, stageSweep, startPull, takeNotice } from './leftout.ts'
+import { withMicroCommitLock } from './microcommit-lock.ts'
 import { mcpEndpoint, MCP_SERVER_NAME, projectMcpDeclaresHub } from './mcpjson.ts'
 import { pidAlive, readPid } from './pid.ts'
 import { runServe } from './serve.ts'
@@ -130,6 +131,10 @@ type HookStdin = {
   transcript_path?: string
   /** Stop only: true when this stop was already blocked once by a Stop hook. */
   stop_hook_active?: boolean
+  /** PostToolUseFailure only: error message (first line `Exit code N` for failed Bash commands). */
+  error?: string
+  /** PostToolUseFailure only: true when the tool call was interrupted by the user. */
+  is_interrupt?: boolean
 }
 
 /** Modes fed JSON on stdin by the harness; the others must not wait on stdin. */
@@ -1024,21 +1029,23 @@ function microCommit(
   toolName: string,
   relPaths: string[],
 ): { commit?: PostToolUseBody['commit']; renames?: PostToolUseBody['renames'] } {
-  const { added, leaveOut } = stageEdit(root, sessionId, relPaths)
-  if (added.length === 0) return {}
-  const { files, renames, held } = stagedChanges(root, leaveOut)
-  if (files.length === 0) return {}
-  const what = added.length === 1 ? added[0] : `${added.length} files`
-  const message = `[switchboard] session=${sessionId} ${toolName}: ${what}`
-  // --no-verify: the edit was already gated by L0/L1 before it landed; the L2
-  // guard exists for human `git commit`, not for recording what already happened.
-  if (!commitIndex(root, sessionId, message, held)) return {}
-  const head = headShaAndBranch(root)
-  if (head === null) return {}
-  return {
-    commit: { sha: head.sha, files, branch: head.branch },
-    ...(renames.length > 0 ? { renames } : {}),
-  }
+  return withMicroCommitLock(root, {}, () => {
+    const { added, leaveOut } = stageEdit(root, sessionId, relPaths)
+    if (added.length === 0) return {}
+    const { files, renames, held } = stagedChanges(root, leaveOut)
+    if (files.length === 0) return {}
+    const what = added.length === 1 ? added[0] : `${added.length} files`
+    const message = `[switchboard] session=${sessionId} ${toolName}: ${what}`
+    // --no-verify: the edit was already gated by L0/L1 before it landed; the L2
+    // guard exists for human `git commit`, not for recording what already happened.
+    if (!commitIndex(root, sessionId, message, held)) return {}
+    const head = headShaAndBranch(root)
+    if (head === null) return {}
+    return {
+      commit: { sha: head.sha, files, branch: head.branch },
+      ...(renames.length > 0 ? { renames } : {}),
+    }
+  })
 }
 
 /** All paths a sweep commit touched: staged names plus the from-side of renames. */
@@ -1060,18 +1067,27 @@ export function sweptPaths(files: string[], renames: { from: string; to: string 
  * (leftout.ts). When there is nothing to commit this exits after one fork.
  */
 export function microCommitSweep(root: string, sessionId: string): ReturnType<typeof microCommit> {
-  const leaveOut = stageSweep(root, sessionId)
-  if (leaveOut === null) return {}
-  const { files, renames, held } = stagedChanges(root, leaveOut)
-  if (files.length === 0) return {}
-  const message = `[switchboard] session=${sessionId} Bash: ${sweptPaths(files, renames).length} files`
-  if (!commitIndex(root, sessionId, message, held)) return {}
-  const head = headShaAndBranch(root)
-  if (head === null) return {}
-  return {
-    commit: { sha: head.sha, files, branch: head.branch },
-    ...(renames.length > 0 ? { renames } : {}),
-  }
+  return withMicroCommitLock(root, {}, () => {
+    const leaveOut = stageSweep(root, sessionId)
+    if (leaveOut === null) return {}
+    const { files, renames, held } = stagedChanges(root, leaveOut)
+    if (files.length === 0) return {}
+    const message = `[switchboard] session=${sessionId} Bash: ${sweptPaths(files, renames).length} files`
+    if (!commitIndex(root, sessionId, message, held)) return {}
+    const head = headShaAndBranch(root)
+    if (head === null) return {}
+    return {
+      commit: { sha: head.sha, files, branch: head.branch },
+      ...(renames.length > 0 ? { renames } : {}),
+    }
+  })
+}
+
+function failureExitCode(error: unknown): number | undefined {
+  if (typeof error !== 'string') return undefined
+  const firstLine = error.split(/\r?\n/, 1)[0] ?? ''
+  const match = /^Exit code (\d+)\b/.exec(firstLine)
+  return match ? Number(match[1]) : undefined
 }
 
 async function modePostToolUse(
@@ -1079,6 +1095,7 @@ async function modePostToolUse(
   agent: CliAgent = 'claude-code',
   opts: { emit?: boolean; edit?: CanonicalEdit | null; failed?: boolean } = {},
 ): Promise<void> {
+  if (opts.failed && input.is_interrupt === true) process.exit(0)
   const root = resolveRoot(input)
   const config = readConfig(root)
   const sessionId = input.session_id
@@ -1105,8 +1122,9 @@ async function modePostToolUse(
     toolName === 'Bash' && typeof input.tool_input?.command === 'string' ? input.tool_input.command : undefined
   const exitCode =
     toolName === 'Bash'
-      ? bashExitCode(input.tool_response) ??
-        (opts.failed ? 1 : agent === 'claude-code' ? 0 : undefined)
+      ? opts.failed
+        ? (bashExitCode(input.tool_response) ?? failureExitCode(input.error))
+        : (bashExitCode(input.tool_response) ?? (agent === 'claude-code' ? 0 : undefined))
       : undefined
 
   const now = Date.now()
@@ -1143,11 +1161,7 @@ async function modePostToolUse(
       ? ''
       : [res?.context, takeNotice(root, sessionId, agent === 'cursor')].filter(Boolean).join('\n\n')
   if (context !== '') {
-    const rendered = renderPostToolContext(
-      agent,
-      context,
-      opts.failed ? 'PostToolUseFailure' : 'PostToolUse',
-    )
+    const rendered = renderPostToolContext(agent, context, opts.failed ? 'PostToolUseFailure' : 'PostToolUse')
     if (rendered !== null) {
       emitAndExit(rendered)
       return

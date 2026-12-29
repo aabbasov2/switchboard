@@ -308,6 +308,25 @@ test('heartbeat and post-tool-use answer unknownSession for an unregistered id; 
   assert.equal(known.unknownSession, undefined)
 })
 
+test('three consecutive non-zero Bash exits mark the session erroring, and a success in between resets the streak', () => {
+  const h = makeHarness()
+  addSession(h.store, 'sess-err', 'Dev')
+  const bash = (exitCode: number, command: string) =>
+    h.handlers.postToolUse({ ...wire('sess-err'), toolName: 'Bash', paths: [], command, exitCode } as PostToolUseBody)
+
+  bash(2, 'npm test')
+  bash(1, 'npm test')
+  bash(0, 'echo ok')
+  assert.notEqual(h.store.state.sessions['sess-err']!.health?.state, 'erroring')
+
+  bash(1, 'npm test')
+  bash(2, 'npm test')
+  assert.notEqual(h.store.state.sessions['sess-err']!.health?.state, 'erroring')
+
+  bash(3, 'npm run build')
+  assert.equal(h.store.state.sessions['sess-err']!.health?.state, 'erroring')
+})
+
 // ---- pull success / failure divergence bookkeeping (§8 recovers) ----
 
 test('stop with pullOk clears the degraded flag and stamps lastPullAt; pullFailed leaves lastPullAt alone', () => {
