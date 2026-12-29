@@ -4492,9 +4492,17 @@ function switchboardHookConfig() {
     ]
   };
 }
-function isSwitchboardGroup(group) {
-  const text = JSON.stringify(group);
+function isSwitchboardHook(hook) {
+  const text = JSON.stringify(hook);
   return text.includes(".switchboard/hook.mjs") || text.includes("/v1/hooks/");
+}
+function stripGroup(group) {
+  if (!Array.isArray(group.hooks)) {
+    return isSwitchboardHook(group) ? null : group;
+  }
+  const keptHooks = group.hooks.filter((h) => !isSwitchboardHook(h));
+  if (keptHooks.length === 0) return null;
+  return keptHooks.length === group.hooks.length ? group : { ...group, hooks: keptHooks };
 }
 function replacesHookEvent(existing) {
   const hooks = existing?.hooks ?? {};
@@ -4506,7 +4514,7 @@ function mergeSettings(existing) {
   const ours = switchboardHookConfig();
   for (const [event, groups] of Object.entries(ours)) {
     const current = hooks[event];
-    const kept = (Array.isArray(current) ? current : []).filter((g) => !isSwitchboardGroup(g));
+    const kept = (Array.isArray(current) ? current : []).map(stripGroup).filter((g) => g !== null);
     hooks[event] = [...kept, ...groups];
   }
   out.hooks = hooks;
@@ -4536,7 +4544,7 @@ function stripSwitchboardHooks(existing) {
       hooks[event] = groups;
       continue;
     }
-    const kept = groups.filter((g) => !isSwitchboardGroup(g));
+    const kept = groups.map(stripGroup).filter((g) => g !== null);
     if (kept.length > 0) hooks[event] = kept;
   }
   if (Object.keys(hooks).length > 0) out.hooks = hooks;
