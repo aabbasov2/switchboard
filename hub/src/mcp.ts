@@ -336,7 +336,7 @@ function buildServer(deps: McpDeps, identity: Identity): McpServer {
     {
       title: 'Board snapshot',
       description:
-        'Returns the current board: open tasks, active sessions with human, machine, intent and status, held scopes, sync state, and build status.',
+        'Returns the current board: all tasks including finished tasks; sessions with public IDs, human names, machines, intents, status, current task and sync lag; held scopes; contracts; repository metadata, revision, build status and fast-path latency. Gone sessions are included only when referenced by a returned task or held scope.',
       inputSchema: { ...identityArgs },
       outputSchema: z.object({}).passthrough(),
       annotations: { readOnlyHint: true },

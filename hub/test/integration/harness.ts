@@ -20,7 +20,8 @@ import { emptyState, Store } from '../../src/state.ts'
 import { Wal, replayWal } from '../../src/wal.ts'
 import { createHookHandlers } from '../../src/http/hooks.ts'
 import { createServer } from '../../src/http/server.ts'
-import { createBoardRoutes, sanitizeRepo } from '../../src/http/board.ts'
+import { createBoardRoutes } from '../../src/http/board.ts'
+import { boardSnapshot } from '../../src/mcp-board.ts'
 import { createMcp } from '../../src/mcp.ts'
 import { createSessionIdentity, deriveSessionKey, fingerprintToken, FIRST_KEY_EPOCH } from '../../src/identity.ts'
 import { HubRepo } from '../../src/sync/git.ts'
@@ -488,30 +489,7 @@ export async function bootHub(fx: Fixture): Promise<HubHandle> {
     performRevert: doRevert,
     resyncSummary,
     onLeaseActivity: ({ lease, now: at }) => onDefinerLeaseGranted(store, { lease, now: at, newId }),
-    boardSnapshot: () => ({
-      rev: store.state.rev,
-      // Mirrors index.ts: the remote is a push credential, so the board shape ships.
-      repo: sanitizeRepo(store.state.repo),
-      buildStatus: store.state.buildStatus,
-      tasks: Object.values(store.state.tasks),
-      sessions: Object.values(store.state.sessions).map((s) => ({
-        humanName: s.humanName,
-        machine: s.machine,
-        status: s.status,
-        intent: s.lastPrompt,
-        currentTaskId: s.currentTaskId,
-        behindLive: s.sync.behindLive,
-      })),
-      heldScopes: Object.values(store.state.leases)
-        .filter((l) => l.status === 'held')
-        .map((l) => ({ paths: l.paths, sessionId: l.sessionId, expiresAt: l.expiresAt })),
-      contracts: Object.values(store.state.contracts).map((c) => ({
-        name: c.name,
-        kind: c.kind,
-        lifecycle: c.lifecycle,
-        version: c.version,
-      })),
-    }),
+    boardSnapshot: () => boardSnapshot(store.state, hooks.latency()),
   })
 
   const board = createBoardRoutes({

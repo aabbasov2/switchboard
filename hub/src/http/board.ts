@@ -77,7 +77,7 @@ export type SnapshotFrame = { at: number; snapshot: BoardSnapshot }
 
 /**
  * The one redaction of `repo`, exported so every consumer that ships repo facts
- * outward — the SSE stream here and `hub_get_board` in index.ts — shares it rather
+ * outward — the SSE stream here and `hub_get_board` in mcp-board.ts — shares it rather
  * than each remembering to drop the same field.
  */
 export function sanitizeRepo(repo: HubState['repo']): BoardRepo {

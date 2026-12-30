@@ -354,7 +354,7 @@ Remote MCP server over Streamable HTTP (stdio can't cross machines). Voluntary p
 | Tool | Purpose | Read-only |
 | --- | --- | --- |
 | `hub_get_notices` | Full detail when a push did not fit the budget | yes |
-| `hub_get_board` | Open tasks, active sessions with machine and intent, held scopes, sync state | yes |
+| `hub_get_board` | All tasks including finished tasks; sessions with public ids, machine, intent and sync lag (gone only when referenced by a returned task or held scope); held scopes, contracts, repo metadata, revision, build status and fast-path latency | yes |
 | `hub_get_contract` | A contract's current shape, lifecycle status, version, definer, consumers | yes |
 | `hub_claim_task` | Take a task; receive its `suggestedPaths` (pre-leased) and any stored handoff packet | no |
 | `hub_release_scope` | Release a lease early. With `taskDone: true`, land the work first (§5) | no |
