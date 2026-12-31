@@ -199,19 +199,24 @@ async function cmdProfile(argv: string[]): Promise<number> {
   return 0
 }
 
+const TASK_OPTIONS = new Set(['--hub', '--area', '--paths', '--depends'])
+
 async function cmdTask(argv: string[]): Promise<number> {
-  const flagIndexes = new Set<number>()
-  for (const name of ['hub', 'area', 'paths', 'depends']) {
-    const i = argv.indexOf(`--${name}`)
-    if (i >= 0) {
-      flagIndexes.add(i)
-      flagIndexes.add(i + 1)
+  const titleParts: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === undefined) continue
+    if (TASK_OPTIONS.has(arg)) {
+      i++
+      continue
     }
+    if (arg.startsWith('--')) {
+      console.error(`unknown option ${arg}. task takes --hub, --area, --paths and --depends.`)
+      return 1
+    }
+    titleParts.push(arg)
   }
-  const title = argv
-    .filter((_, i) => !flagIndexes.has(i))
-    .join(' ')
-    .trim()
+  const title = titleParts.join(' ').trim()
   if (title.length === 0) {
     console.error(
       'task needs a title: switchboard task "Add variantId to the cart API" [--area backend] [--paths api/cart.ts,api/types.ts] [--depends T-01]',

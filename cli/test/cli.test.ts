@@ -1013,6 +1013,45 @@ describe('init + hook bundle against a real repo and mock hub', () => {
     }
   })
 
+  test('task refuses an unknown option without contacting the hub', async () => {
+    const mark = hub.requests.length
+    const r = await runCliAsync(repo, 'task', 'Add variants', '--path', 'api/cart.ts', '--hub', hub.url)
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, /unknown option --path\./)
+    assert.match(r.stderr, /--hub, --area, --paths and --depends/)
+    assert.deepEqual(hub.requests.slice(mark), [])
+  })
+
+  test('task refuses --area=infra without contacting the hub', async () => {
+    const mark = hub.requests.length
+    const r = await runCliAsync(repo, 'task', 'Add variants', '--area=infra', '--hub', hub.url)
+    assert.equal(r.status, 1)
+    assert.match(r.stderr, /unknown option --area=infra\./)
+    assert.match(r.stderr, /--hub, --area, --paths and --depends/)
+    assert.deepEqual(hub.requests.slice(mark), [])
+  })
+
+  test('task accepts a quoted title containing --', async () => {
+    responses.set('/v1/tasks', { ok: true, taskId: 'T-01' })
+    const mark = hub.requests.length
+    const title = 'Support the --json option'
+    const r = await runCliAsync(repo, 'task', title, '--hub', hub.url)
+    assert.equal(r.status, 0, r.stderr)
+    const post = hub.requests.slice(mark).find((q) => q.path === '/v1/tasks')
+    assert.ok(post, 'expected a POST to /v1/tasks')
+    assert.equal(post.body.title, title)
+  })
+
+  test('task joins an unquoted multi-word title', async () => {
+    responses.set('/v1/tasks', { ok: true, taskId: 'T-02' })
+    const mark = hub.requests.length
+    const r = await runCliAsync(repo, 'task', 'Add', 'variants', '--hub', hub.url)
+    assert.equal(r.status, 0, r.stderr)
+    const post = hub.requests.slice(mark).find((q) => q.path === '/v1/tasks')
+    assert.ok(post, 'expected a POST to /v1/tasks')
+    assert.equal(post.body.title, 'Add variants')
+  })
+
   test('profile without --hub posts the full text via the configured hub', async () => {
     responses.set('/v1/profile', { ok: true })
     const mark = hub.requests.length
