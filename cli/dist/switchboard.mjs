@@ -5751,16 +5751,23 @@ async function cmdProfile(argv) {
   console.log(`profile stored for ${humanName}`);
   return 0;
 }
+var TASK_OPTIONS = /* @__PURE__ */ new Set(["--hub", "--area", "--paths", "--depends"]);
 async function cmdTask(argv) {
-  const flagIndexes = /* @__PURE__ */ new Set();
-  for (const name of ["hub", "area", "paths", "depends"]) {
-    const i = argv.indexOf(`--${name}`);
-    if (i >= 0) {
-      flagIndexes.add(i);
-      flagIndexes.add(i + 1);
+  const titleParts = [];
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === void 0) continue;
+    if (TASK_OPTIONS.has(arg)) {
+      i++;
+      continue;
     }
+    if (arg.startsWith("--")) {
+      console.error(`unknown option ${arg}. task takes --hub, --area, --paths and --depends.`);
+      return 1;
+    }
+    titleParts.push(arg);
   }
-  const title = argv.filter((_, i) => !flagIndexes.has(i)).join(" ").trim();
+  const title = titleParts.join(" ").trim();
   if (title.length === 0) {
     console.error(
       'task needs a title: switchboard task "Add variantId to the cart API" [--area backend] [--paths api/cart.ts,api/types.ts] [--depends T-01]'
