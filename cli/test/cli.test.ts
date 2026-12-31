@@ -1636,6 +1636,49 @@ describe('init + hook bundle against a real repo and mock hub', () => {
     assert.equal(r.status, 0, r.stderr)
     assert.equal(readFileSync(guardFile, 'utf8'), foreign)
   })
+
+  test('uninstall removes empty CLAUDE.md and .claude/settings.json and runs claude mcp remove when registered', () => {
+    const clean = mkdtempSync(path.join(os.tmpdir(), 'sb-uninstall-clean-'))
+    const fakeBin = mkdtempSync(path.join(os.tmpdir(), 'sb-fake-claude-'))
+    try {
+      sh(clean, 'git', ['init', '-b', 'main'])
+      sh(clean, 'git', ['config', 'user.email', 'test@example.com'])
+      sh(clean, 'git', ['config', 'user.name', 'Test'])
+      writeFileSync(path.join(clean, 'README.md'), '# clean\n')
+      sh(clean, 'git', ['add', 'README.md'])
+      sh(clean, 'git', ['commit', '-m', 'init'])
+
+      const init = runCli(clean, 'init', '--hub', 'http://127.0.0.1:7420', '--no-join')
+      assert.equal(init.status, 0, init.stderr)
+      assert.equal(existsSync(path.join(clean, 'CLAUDE.md')), true)
+      assert.equal(existsSync(path.join(clean, '.claude', 'settings.json')), true)
+
+      const localFile = path.join(clean, '.switchboard', 'local.json')
+      writeFileSync(localFile, JSON.stringify({ mcpRegistered: true }))
+
+      const callsLog = path.join(fakeBin, 'calls.log')
+      const fakeClaude = path.join(fakeBin, process.platform === 'win32' ? 'claude.cmd' : 'claude')
+      if (process.platform === 'win32') {
+        writeFileSync(fakeClaude, `@echo off\r\necho %*>>"${callsLog}"\r\nexit /b 0\r\n`)
+      } else {
+        writeFileSync(fakeClaude, `#!/bin/sh\necho "$@" >> "${callsLog}"\nexit 0\n`, { mode: 0o755 })
+      }
+
+      const un = runCliWith(clean, { PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ''}` }, 'uninstall')
+      assert.equal(un.status, 0, un.stderr)
+      assert.equal(existsSync(path.join(clean, 'CLAUDE.md')), false)
+      assert.equal(existsSync(path.join(clean, '.claude', 'settings.json')), false)
+      assert.equal(existsSync(path.join(clean, '.switchboard')), false)
+      // Verify the fake claude binary receives `mcp remove --scope local switchboard` on POSIX
+      // (spawnSync('claude', ...) does not invoke .cmd shims on Windows without shell: true).
+      if (process.platform !== 'win32') {
+        assert.match(readFileSync(callsLog, 'utf8'), /mcp remove --scope local switchboard/)
+      }
+    } finally {
+      rmSync(clean, { recursive: true, force: true })
+      rmSync(fakeBin, { recursive: true, force: true })
+    }
+  })
 })
 
 /* ---------------------- status --sessions (operator view) ------------------ */
