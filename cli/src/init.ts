@@ -345,9 +345,7 @@ export function runUninstall(root: string): number {
   // which records whether session start added it. Best-effort when claude is absent.
   const localState = readLocal(root)
   const localMcpRemoved =
-    localState?.mcpRegistered && process.env.SWITCHBOARD_SKIP_MCP !== '1'
-      ? removeLocalMcpRegistration(root)
-      : false
+    localState?.mcpRegistered && process.env.SWITCHBOARD_SKIP_MCP !== '1' ? removeLocalMcpRegistration(root) : false
 
   rmSync(switchboardDir(root), { recursive: true, force: true })
 
