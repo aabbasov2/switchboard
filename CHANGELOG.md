@@ -42,6 +42,8 @@ The two packages have separate version numbers. The format follows
 - Failed commands in Claude Code reach the hub with their exit code, and a success resets the count, so
   a session that keeps failing is marked as erroring. Run `switchboard init` again in repos that are
   already set up, and commit the result.
+- `uninstall` deletes `CLAUDE.md` and `.claude/settings.json` when nothing else is left in them, and removes
+  the MCP server entry that a session start added with `claude mcp add`.
 - Messages from the CLI use plain punctuation instead of long dashes.
 
 ## Hub 2.3.2 and Agent 2.2.2 (2026-12-22)
