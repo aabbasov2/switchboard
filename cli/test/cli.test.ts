@@ -3025,9 +3025,23 @@ describe('transcript-pump one-shot mode and its prompt-time spawns', () => {
     appendUserTurn('pump me promptly')
     appendUserTurn('and me')
     const mark = hub.requests.length
-    const r = await runHook(repo, 'transcript-pump')
-    assert.equal(r.status, 0, r.stderr)
-    assert.equal(r.stdout, '') // never a hook payload — nothing waits on this process
+    // A detached pump from session-start can acquire the lock after the previous
+    // test sees it free. A pump that finds a live holder exits successfully without
+    // sending anything. Retry for a few seconds without weakening the checks.
+    const retryUntil = Date.now() + 5_000
+    do {
+      const r = await runHook(repo, 'transcript-pump')
+      assert.equal(r.status, 0, r.stderr)
+      assert.equal(r.stdout, '') // never a hook payload — nothing waits on this process
+      const seqs = postedSeqs(mark)
+      // Only an empty result or the valid prefix [5] warrants another pass.
+      // If a detached holder sent the turns, let it finish persisting the tail.
+      if (seqs.length >= 2 || (seqs.length === 1 && seqs[0] !== 5)) {
+        await waitFor(() => !existsSync(lockFile()), 5_000)
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    } while (Date.now() < retryUntil)
     assert.deepEqual(postedSeqs(mark), [5, 6])
     const body = transcriptPosts(mark)[0]!.body
     const local = readJson(localFile())
