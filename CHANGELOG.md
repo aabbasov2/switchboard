@@ -30,6 +30,11 @@ The two packages have separate version numbers. The format follows
 
 ### Agent
 
+- A `.switchboard/config.json` that is not valid JSON is reported as exactly that. `status`, `task`,
+  `profile`, `join`, `serve`, `watch`, `run` and `reset` name the file, say it is not valid JSON and
+  exit 1; they used to say the repo is not initialized, or that no hub is configured. At session
+  start the agent sees one line saying Switchboard is off in the repo and why; the hook still
+  exits 0, and the other hooks stay silent.
 - `task` refuses an unknown option starting with `--`, names it, lists `--hub`, `--area`, `--paths`
   and `--depends`, and sends nothing to the hub instead of putting it in the title.
 - `init`, `join`, `status`, `serve`, `watch`, `run`, `reset` and `uninstall` refuse an unknown option

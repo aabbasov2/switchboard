@@ -2162,6 +2162,107 @@ describe('switchboard reset', () => {
   })
 })
 
+describe('a broken .switchboard/config.json', () => {
+  const putConfig = (repo: string, text: string) => {
+    mkdirSync(path.join(repo, '.switchboard'), { recursive: true })
+    writeFileSync(path.join(repo, '.switchboard', 'config.json'), text)
+  }
+
+  test('status and task name the broken file and exit 1', () => {
+    const repo = makeRepo()
+    try {
+      putConfig(repo, '{ broken')
+      const status = runCli(repo, 'status')
+      assert.equal(status.status, 1)
+      assert.match(status.stdout + status.stderr, /\.switchboard\/config\.json is not valid JSON/)
+      assert.doesNotMatch(status.stdout + status.stderr, /not initialized/)
+
+      const task = runCli(repo, 'task', 'hello')
+      assert.equal(task.status, 1)
+      assert.match(task.stderr, /\.switchboard\/config\.json is not valid JSON/)
+      assert.doesNotMatch(task.stderr, /no hub configured/)
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test('a repo without the file keeps the messages it has today', () => {
+    const repo = makeRepo()
+    try {
+      const status = runCli(repo, 'status')
+      assert.equal(status.status, 1)
+      assert.match(status.stdout, /not initialized/)
+
+      const task = runCli(repo, 'task', 'hello')
+      assert.equal(task.status, 1)
+      assert.match(task.stderr, /no hub configured/)
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test("status still applies this clone's hub override from local.json", () => {
+    const repo = makeRepo()
+    try {
+      putConfig(
+        repo,
+        JSON.stringify({
+          hubUrl: 'http://127.0.0.1:1111',
+          repoKey: 'demo',
+          baseBranch: 'main',
+          liveBranch: 'switchboard/live',
+          buildCmd: 'true',
+          testCmd: 'true',
+        }),
+      )
+      writeFileSync(
+        path.join(repo, '.switchboard', 'local.json'),
+        JSON.stringify({ cloneId: 'clone-1', machineToken: 'tok', hubUrl: 'http://127.0.0.1:2222' }),
+      )
+      const r = runCli(repo, 'status')
+      // Exit 1 is the unreachable hub at the override address, nothing else:
+      // status exits 1 whenever /healthz does not answer.
+      assert.equal(r.status, 1, r.stderr)
+      assert.match(r.stdout, /hub: {4}http:\/\/127\.0\.0\.1:2222/)
+      assert.match(r.stdout, /this clone only; the committed config\.json names http:\/\/127\.0\.0\.1:1111/)
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  test('session-start prints one line and exits 0; a missing config stays silent', async () => {
+    const repo = makeRepo()
+    try {
+      putConfig(repo, '{ broken')
+      // What init installs: the built hook bundle next to the config.
+      copyFileSync(path.join(pkgRoot, 'dist', 'hook.mjs'), path.join(repo, '.switchboard', 'hook.mjs'))
+      const r = await runHook(repo, 'session-start', {
+        session_id: 'sess-broken-config',
+        cwd: repo,
+        hook_event_name: 'SessionStart',
+      })
+      assert.equal(r.status, 0, r.stderr)
+      assert.deepEqual(JSON.parse(r.stdout), {
+        hookSpecificOutput: {
+          hookEventName: 'SessionStart',
+          additionalContext: 'Switchboard is off in this repo: .switchboard/config.json is not valid JSON.',
+        },
+      })
+
+      rmSync(path.join(repo, '.switchboard', 'config.json'))
+      const silent = await runHook(repo, 'session-start', {
+        session_id: 'sess-no-config',
+        cwd: repo,
+        hook_event_name: 'SessionStart',
+      })
+      assert.equal(silent.status, 0, silent.stderr)
+      assert.equal(silent.stdout, '')
+    } finally {
+      rmSync(repo, { recursive: true, force: true })
+    }
+  })
+})
+
 /* --------------------- transcript projection + streaming ------------------- */
 
 /**
